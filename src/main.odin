@@ -1,18 +1,19 @@
 package daisy
 
 import "core:fmt"
+import "core:math"
 import gl "vendor:OpenGL"
 import sdl "vendor:sdl3"
+import img "vendor:sdl3/image"
 
 WINDOW_TITLE :: "Daisy"
 WINDOW_WIDTH :: 640
-WINDOW_HEIGHT :: 480
-
+WINDOW_HEIGHT :: 640
 GL_MAJOR :: 4
 GL_MINOR :: 1
-
 VS_SOURCE :: #load("../shaders/vert.glsl", string)
 FS_SOURCE :: #load("../shaders/frag.glsl", string)
+TEX_SOURCE :: "assets/textures/daisy.jpg"
 
 gl_set_proc_address :: proc(p: rawptr, name: cstring) {
 	(^rawptr)(p)^ = rawptr(sdl.GL_GetProcAddress(name))
@@ -55,12 +56,29 @@ main :: proc() {
 		return
 	}
 
+	// load & convert texture
+	loaded := img.Load(TEX_SOURCE)
+	if loaded == nil {
+		fmt.eprintfln("Failed to load image", sdl.GetError())
+		return
+	}
+	defer sdl.DestroySurface(loaded)
+
+	surface := sdl.ConvertSurface(loaded, .RGBA32)
+	if surface == nil {
+		fmt.eprintfln("Surface failed to convert", sdl.GetError())
+		return
+	}
+	defer sdl.DestroySurface(surface)
+	sdl.FlipSurface(surface, .VERTICAL)
+
 	// setup vertex data
 	vertices := [?]f32{
-		0.5, 0.5, 0.0,		// top right
-		0.5, -0.5, 0.0,		// bottom right
-		-0.5, -0.5, 0.0,	// bottom left
-		-0.5, 0.5, 0.0,		// top left
+		// positions		// tex coords
+		1.0, 1.0, 0.0,		1.0, 1.0,
+		1.0, -1.0, 0.0,		1.0, 0.0,
+		-1.0, -1.0, 0.0,	0.0, 0.0,
+		-1.0, 1.0, 0.0,		0.0, 1.0,
 	}
 
 	indices := [?]u32{
@@ -84,11 +102,30 @@ main :: proc() {
 	gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo)
 	gl.BufferData(gl.ELEMENT_ARRAY_BUFFER, size_of(indices), &indices, gl.STATIC_DRAW)
 
-	gl.VertexAttribPointer(0, 3, gl.FLOAT, gl.FALSE, 3 * size_of(f32), 0)
+	// position
+	stride : i32 = 5 * size_of(f32)
+	gl.VertexAttribPointer(0, 3, gl.FLOAT, gl.FALSE, stride, 0)
 	gl.EnableVertexAttribArray(0)
+
+	// texture
+	gl.VertexAttribPointer(1, 2, gl.FLOAT, gl.FALSE, stride, 3 * size_of(f32))
+	gl.EnableVertexAttribArray(1)
 
 	gl.BindBuffer(gl.ARRAY_BUFFER, 0)
 	gl.BindVertexArray(0)
+
+	// setup texture
+	texture : u32
+	gl.GenTextures(1, &texture)
+	gl.BindTexture(gl.TEXTURE_2D, texture)
+
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+
+	gl.TexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, surface.w, surface.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, surface.pixels)
+	gl.GenerateMipmap(gl.TEXTURE_2D)
 
 	running := true
 	for running {
@@ -113,10 +150,22 @@ main :: proc() {
 		gl.Clear(gl.COLOR_BUFFER_BIT)
 
 		gl.UseProgram(program)
+
+		timevalue := f32(sdl.GetTicks()) / 1000.0
+		greenvalue := math.sin(timevalue) / 2.0 + 0.5
+
+		vertexColorLocation := gl.GetUniformLocation(program, "ourColor")
+		textureCoordLocation := gl.GetUniformLocation(program, "ourTexture")
+
+		gl.Uniform4f(vertexColorLocation, 0.0, greenvalue, 0.0, 1.0)
+		gl.Uniform1i(textureCoordLocation, 0)
+
+		// render loop
+		gl.ActiveTexture(gl.TEXTURE0)
+		gl.BindTexture(gl.TEXTURE_2D, texture)
 		gl.BindVertexArray(vao)
 		gl.DrawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, nil)
 
-		// draw
 		sdl.GL_SwapWindow(window)
 	}
 }
