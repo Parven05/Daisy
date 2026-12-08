@@ -1,84 +1,47 @@
 package daisy
 
 import "core:fmt"
-import "core:math"
+import la "core:math/linalg"
 import gl "vendor:OpenGL"
 import sdl "vendor:sdl3"
-import img "vendor:sdl3/image"
 
 WINDOW_TITLE :: "Daisy"
-WINDOW_WIDTH :: 640
-WINDOW_HEIGHT :: 640
+WINDOW_WIDTH :: 840
+WINDOW_HEIGHT :: 840
 GL_MAJOR :: 4
 GL_MINOR :: 1
 VS_SOURCE :: #load("../shaders/vert.glsl", string)
 FS_SOURCE :: #load("../shaders/frag.glsl", string)
 TEX_SOURCE :: "assets/textures/daisy.jpg"
 
-gl_set_proc_address :: proc(p: rawptr, name: cstring) {
-	(^rawptr)(p)^ = rawptr(sdl.GL_GetProcAddress(name))
-}
-
 main :: proc() {
-	if !sdl.Init({.VIDEO}) {
-		fmt.eprintln("SDL3 failed to initialize:", sdl.GetError())
-		return
-	}
-	defer sdl.Quit()
+	// window
+	window, ctx, ok := init_window(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE)
+	if !ok do return
+	defer destroy_window(window, ctx)
 
-	sdl.GL_SetAttribute(.CONTEXT_MAJOR_VERSION, GL_MAJOR)
-	sdl.GL_SetAttribute(.CONTEXT_MINOR_VERSION, GL_MINOR)
-	sdl.GL_SetAttribute(.CONTEXT_PROFILE_MASK, i32(sdl.GL_CONTEXT_PROFILE_CORE))
-
-	// setup window
-	window := sdl.CreateWindow(WINDOW_TITLE, WINDOW_WIDTH, WINDOW_HEIGHT, {.OPENGL, .RESIZABLE})
-	if window == nil {
-		fmt.eprintln(sdl.GetError())
-		return
-	}
-	defer sdl.DestroyWindow(window)
-
-	ctx := sdl.GL_CreateContext(window)
-	if ctx == nil {
-		fmt.eprintln("Context failed to create:", sdl.GetError())
-		return
-	}
-	defer sdl.GL_DestroyContext(ctx)
-
-	gl.load_up_to(GL_MAJOR, GL_MINOR, gl_set_proc_address)
-
-	fmt.println("GL version:", gl.GetString(gl.VERSION))
-
-	// load shader source
-	program, ok := gl.load_shaders_source(VS_SOURCE, FS_SOURCE)
+	// shader
+	program: u32
+	program, ok = gl.load_shaders_source(VS_SOURCE, FS_SOURCE)
 	if !ok {
 		fmt.eprintln("Shaders failed to load", gl.GetError())
 		return
 	}
+	defer gl.DeleteProgram(program)
 
-	// load & convert texture
-	loaded := img.Load(TEX_SOURCE)
-	if loaded == nil {
-		fmt.eprintfln("Failed to load image", sdl.GetError())
-		return
-	}
-	defer sdl.DestroySurface(loaded)
-
-	surface := sdl.ConvertSurface(loaded, .RGBA32)
-	if surface == nil {
-		fmt.eprintfln("Surface failed to convert", sdl.GetError())
-		return
-	}
+	// texture
+	surface: ^sdl.Surface
+	surface, ok = load_texture(TEX_SOURCE)
+	if !ok do return
 	defer sdl.DestroySurface(surface)
-	sdl.FlipSurface(surface, .VERTICAL)
 
-	// setup vertex data
+	// input
 	vertices := [?]f32{
-		// positions		// tex coords
-		1.0, 1.0, 0.0,		1.0, 1.0,
-		1.0, -1.0, 0.0,		1.0, 0.0,
-		-1.0, -1.0, 0.0,	0.0, 0.0,
-		-1.0, 1.0, 0.0,		0.0, 1.0,
+		// pos				// tex
+		0.5, 0.5, 0.0,		1.0, 1.0,
+		0.5, -0.5, 0.0,		1.0, 0.0,
+		-0.5, -0.5, 0.0,	0.0, 0.0,
+		-0.5, 0.5, 0.0,		0.0, 1.0,
 	}
 
 	indices := [?]u32{
@@ -127,21 +90,8 @@ main :: proc() {
 	gl.TexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, surface.w, surface.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, surface.pixels)
 	gl.GenerateMipmap(gl.TEXTURE_2D)
 
-	running := true
-	for running {
-		event: sdl.Event
-		for sdl.PollEvent(&event) {
-			#partial switch event.type {
-			case .QUIT:
-				running = false
-			case .KEY_DOWN:
-				if event.key.key == sdl.K_ESCAPE {
-					running = false
-				}
-			}
-		}
-
-		// render
+	for !close_window() {
+		// pre-render
 		w, h: i32
 		sdl.GetWindowSizeInPixels(window, &w, &h)
 		gl.Viewport(0, 0, w, h)
@@ -149,23 +99,28 @@ main :: proc() {
 		gl.ClearColor(0.1, 0.12, 0.18, 1.0)
 		gl.Clear(gl.COLOR_BUFFER_BIT)
 
+		// render
 		gl.UseProgram(program)
 
-		timevalue := f32(sdl.GetTicks()) / 1000.0
-		greenvalue := math.sin(timevalue) / 2.0 + 0.5
+		delta_time := f32(sdl.GetTicks()) / 1000.0
 
-		vertexColorLocation := gl.GetUniformLocation(program, "ourColor")
-		textureCoordLocation := gl.GetUniformLocation(program, "ourTexture")
+		// uniform transform
+		trans := la.MATRIX4F32_IDENTITY
+		trans = trans * la.matrix4_rotate_f32(delta_time, {0, 0, 1})
+		transformLoc := gl.GetUniformLocation(program, "transform")
+		gl.UniformMatrix4fv(transformLoc, 1, gl.FALSE, &trans[0, 0])
 
-		gl.Uniform4f(vertexColorLocation, 0.0, greenvalue, 0.0, 1.0)
-		gl.Uniform1i(textureCoordLocation, 0)
+		// uniform texture
+		textureCoordLoc := gl.GetUniformLocation(program, "ourTexture")
+		gl.Uniform1i(textureCoordLoc, 0)
 
-		// render loop
 		gl.ActiveTexture(gl.TEXTURE0)
 		gl.BindTexture(gl.TEXTURE_2D, texture)
+
 		gl.BindVertexArray(vao)
 		gl.DrawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, nil)
 
+		// post-render
 		sdl.GL_SwapWindow(window)
 	}
 }

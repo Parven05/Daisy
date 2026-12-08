@@ -6,7 +6,7 @@ uniform sampler2D ourTexture;
 
 out vec4 FragColor;
 
-const int RADIUS = 3;
+const int RADIUS = 10;
 
 vec3 kuwahara(vec2 uv, int radius)
 {
